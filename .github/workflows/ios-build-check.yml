@@ -1,0 +1,14 @@
+name: iOS Build Check
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build (unsigned)
+        run: |
+          export SDKROOT=$(xcrun --sdk iphoneos --show-sdk-path)
+          xcodebuild -project ios/BurgerTycoonApp.xcodeproj -scheme BurgerTycoonApp -configuration Release -sdk iphoneos CODE_SIGNING_ALLOWED=NO build
