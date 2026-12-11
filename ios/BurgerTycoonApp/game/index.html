@@ -329,13 +329,12 @@ function renderHeader(){
   ];
   let statsY;
   if (PORTRAIT){
-    txt("小さなハンバーガー店から始める、終わらないチェーン経営", 10, 42, 11, C.muted, "left", false);
     const bw = (W - 16 - 8) / 2;
-    btn(8, 54, bw, 30, C.card, C.ink, [["❓ 遊び方", 12, true]],
+    btn(8, 50, bw, 30, C.card, C.ink, [["❓ 遊び方", 12, true]],
       () => { helpShow = true; render(); });
-    btn(16 + bw, 54, bw, 30, C.accent, "#ffffff", [["📊 経営レポート", 12, true]],
+    btn(16 + bw, 50, bw, 30, C.accent, "#ffffff", [["📊 経営レポート", 12, true]],
       () => { reportShow = true; render(); });
-    statsY = 92;
+    statsY = 88;
     const sw = (W - 16 - 6) / 2;
     stats.forEach((st, i) => {
       const x = 8 + (i % 2) * (sw + 6), y = statsY + Math.floor(i / 2) * 58;
@@ -343,9 +342,8 @@ function renderHeader(){
       txt(st[0], x + 10, y + 13, 10, C.muted, "left", false);
       txt(st[1], x + 10, y + 35, st[3], st[2], "left", true);
     });
-    return statsY + 3 * 58; // = 266
+    return statsY + 3 * 58; // = 262
   }
-  txt("小さなハンバーガー店から始める、終わらないチェーン経営", 238, 18, 11, C.muted, "left", false);
   btn(W - 352, 3, 168, 28, C.card, C.ink, [["❓ 遊び方", 12, true]],
     () => { helpShow = true; render(); });
   btn(W - 176, 3, 168, 28, C.accent, "#ffffff", [["📊 経営レポート", 12, true]],
@@ -412,8 +410,6 @@ function renderFloor(x, y, w){
   if (sf.profit < 0){
     const lines = wrapLines("⚠️ このお店は赤字（" + fmtYen(Math.abs(sf.profit)) + "/秒）。人件費と家賃が売上を上回っているよ。経営レポートで内訳を確認しよう。", w - 20, 10, true);
     txt(lines[0], x + 10, y + 182, 10, "#c0392b", "left", true);
-  } else {
-    txt("実際に売れるのは「作れる量」と「売れる量」の小さい方。両方をバランスよく伸ばすのがコツ。", x + 10, y + 182, 10, C.muted, "left", false);
   }
   return h;
 }
@@ -563,8 +559,6 @@ function renderAch(x, y, w){
 
 // --- フッター ---
 function renderFooter(y){
-  const lines = wrapLines("データはこの端末に自動保存されます（閉じている間も半分の効率で利益が貯まります）。", W - 180, 10, false);
-  txt(lines[0], 10, y + 13, 10, C.muted, "left", false);
   ghostBtn(W - 160, y, 150, 26, "データをリセットする", false, () => {
     resetConfirm = true; render();
   });
@@ -731,7 +725,7 @@ function layoutHeight(){
   return y;
 }
 function renderHeaderHeight(){
-  return PORTRAIT ? 266 : 92;
+  return PORTRAIT ? 262 : 92;
 }
 function render(){
   const needH = layoutHeight();
