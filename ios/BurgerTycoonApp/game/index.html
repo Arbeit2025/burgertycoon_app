@@ -1,0 +1,675 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>バーガータイクーン｜ハンバーガーチェーン経営ゲーム</title>
+<style>
+  html,body{ margin:0; padding:0; background:#fff7ec; }
+  canvas{ display:block; margin:0 auto; max-width:100%; height:auto; }
+</style>
+</head>
+<body>
+<canvas id="game" width="960" height="760"></canvas>
+<script>
+// === LOGIC START ===
+// バーガータイクーン：ゲームのコア計算（DOMに触らない純粋ロジック）
+const BASE_PRICE = 400; // ハンバーガー1個の基本価格（円）
+
+const FACILITIES = {
+  grill:    { name:"グリル",         icon:"🔥", base:6000,   growth:1.60, desc:"調理 +1.2/秒" },
+  fryer:    { name:"フライヤー",     icon:"🍟", base:15000,  growth:1.60, desc:"調理 +0.5/秒、単価 +5%" },
+  seat:     { name:"席",             icon:"🪑", base:5000,   growth:1.50, desc:"需要 +0.8/秒" },
+  staff:    { name:"スタッフ",       icon:"🧑‍🍳", base:30000,  growth:1.70, desc:"調理 +0.9/秒、人件費 ¥120/秒" },
+  interior: { name:"内装",           icon:"✨", base:50000,  growth:1.80, desc:"単価 +15%" },
+  drive:    { name:"ドライブスルー", icon:"🚗", base:200000, growth:1.90, desc:"需要 +3.0/秒" },
+};
+const FACILITY_KEYS = Object.keys(FACILITIES);
+
+const MENU_ITEMS = {
+  cheese:   { name:"チーズバーガー",         icon:"🧀", cost:50000,     bonus:0.3, desc:"単価ボーナス +30%" },
+  teriyaki: { name:"テリヤキバーガー",       icon:"🍱", cost:250000,    bonus:0.4, desc:"単価ボーナス +40%" },
+  set:      { name:"ポテト＆ドリンクセット", icon:"🥤", cost:1200000,   bonus:0.5, desc:"単価ボーナス +50%" },
+  double:   { name:"ダブルバーガー",         icon:"🍔", cost:6000000,   bonus:0.6, desc:"単価ボーナス +60%" },
+  wagyu:    { name:"プレミアム和牛バーガー", icon:"🥩", cost:40000000,  bonus:0.8, desc:"単価ボーナス +80%" },
+  seasonal: { name:"季節限定バーガー",       icon:"🌸", cost:300000000, bonus:1.0, desc:"単価ボーナス +100%" },
+};
+const MENU_KEYS = Object.keys(MENU_ITEMS);
+
+const DISTRICTS = ["駅前","商店街","郊外","大学前","都心","港町","空港","温泉街","遊園地前","ビジネス街"];
+const NEW_STORE_BASE = 300000, NEW_STORE_GROWTH = 8;
+const OFFLINE_CAP_SEC = 8 * 3600, OFFLINE_EFFICIENCY = 0.5;
+
+// 経営コスト（「経営を学ぶ」要素）：売上だけでなく原価・人件費・家賃を差し引いた利益で経営する
+const FOOD_COST_RATE = 0.30; // 原価率：材料費は売上の30%（変動費）
+const STAFF_WAGE = 120;      // スタッフ1人あたりの人件費（円/秒、固定費）
+const STORE_RENT = 40;       // 1店舗あたりの家賃（円/秒、固定費）
+
+function newStore(){
+  return { facilities:{ grill:1, fryer:0, seat:4, staff:0, interior:0, drive:0 } };
+}
+function createState(now){
+  return {
+    money: 10000, totalEarned: 0, totalBurgers: 0,
+    stores: [ newStore() ],
+    menu: {}, selected: 0, savedAt: now || 0,
+  };
+}
+function storeName(i){
+  if (i === 0) return "本店（地元）";
+  const d = DISTRICTS[(i - 1) % DISTRICTS.length];
+  const round = Math.floor((i - 1) / DISTRICTS.length);
+  return d + "店" + (round > 0 ? " " + (round + 1) + "号" : "");
+}
+function facilityCost(key, count){
+  const f = FACILITIES[key];
+  return Math.floor(f.base * Math.pow(f.growth, count));
+}
+function menuMult(state){
+  let m = 1;
+  for (const k of MENU_KEYS) if (state.menu[k]) m += MENU_ITEMS[k].bonus;
+  return m;
+}
+function storeRates(store, state){
+  const f = store.facilities;
+  const production = f.grill * 1.2 + f.fryer * 0.5 + f.staff * 0.9;
+  const demand = 2 + f.seat * 0.8 + f.drive * 3.0;
+  const sold = Math.min(production, demand);
+  const price = BASE_PRICE * menuMult(state) * (1 + 0.15 * f.interior) * (1 + 0.05 * f.fryer);
+  return { production, demand, sold, price, revenue: sold * price };
+}
+function chainRates(state){
+  let sold = 0, revenue = 0;
+  for (const s of state.stores){ const r = storeRates(s, state); sold += r.sold; revenue += r.revenue; }
+  return { sold, revenue };
+}
+// 1店舗の収支：売上から原価（変動費）・人件費・家賃（固定費）を引いた営業利益まで
+function storeFinance(store, state){
+  const r = storeRates(store, state);
+  const foodCost = r.revenue * FOOD_COST_RATE;
+  const laborCost = store.facilities.staff * STAFF_WAGE;
+  const rent = STORE_RENT;
+  const profit = r.revenue - foodCost - laborCost - rent;
+  const margin = r.revenue > 0 ? profit / r.revenue : 0;
+  return { production: r.production, demand: r.demand, sold: r.sold, price: r.price,
+           revenue: r.revenue, foodCost, laborCost, rent, profit, margin };
+}
+// チェーン全体の収支と損益分岐点（利益がゼロになる売上/秒）
+function chainFinance(state){
+  let sold = 0, revenue = 0, foodCost = 0, laborCost = 0, rent = 0, profit = 0;
+  for (const s of state.stores){
+    const f = storeFinance(s, state);
+    sold += f.sold; revenue += f.revenue; foodCost += f.foodCost;
+    laborCost += f.laborCost; rent += f.rent; profit += f.profit;
+  }
+  const fixedCost = laborCost + rent;
+  const breakEven = fixedCost / (1 - FOOD_COST_RATE);
+  const margin = revenue > 0 ? profit / revenue : 0;
+  return { sold, revenue, foodCost, laborCost, rent, profit, fixedCost, breakEven, margin };
+}
+function buyFacilityTimes(state, storeIdx, key, times){
+  const store = state.stores[storeIdx];
+  if (!store || !FACILITIES[key]) return 0;
+  let bought = 0;
+  while (bought < times){
+    const cost = facilityCost(key, store.facilities[key]);
+    if (state.money < cost) break;
+    state.money -= cost;
+    store.facilities[key] += 1;
+    bought += 1;
+  }
+  return bought;
+}
+function buyMenu(state, key){
+  const item = MENU_ITEMS[key];
+  if (!item || state.menu[key] || state.money < item.cost) return false;
+  state.money -= item.cost;
+  state.menu[key] = true;
+  return true;
+}
+function newStoreCost(state){
+  return Math.floor(NEW_STORE_BASE * Math.pow(NEW_STORE_GROWTH, state.stores.length - 1));
+}
+function buyStore(state){
+  const cost = newStoreCost(state);
+  if (state.money < cost) return false;
+  state.money -= cost;
+  state.stores.push(newStore());
+  return true;
+}
+function tick(state, dtSec){
+  const f = chainFinance(state);
+  const gain = f.profit * dtSec;
+  state.money = Math.max(0, state.money + gain); // 赤字でも所持金は0未満にならない
+  state.totalEarned += f.revenue * dtSec;
+  state.totalBurgers += f.sold * dtSec;
+  return gain;
+}
+function offlineGain(state, now){
+  if (!state.savedAt || now <= state.savedAt) return { gain:0, burgers:0, sec:0 };
+  const sec = Math.min((now - state.savedAt) / 1000, OFFLINE_CAP_SEC);
+  const f = chainFinance(state);
+  return { gain: Math.max(0, f.profit) * sec * OFFLINE_EFFICIENCY, burgers: f.sold * sec * OFFLINE_EFFICIENCY, sec };
+}
+function fmtYen(n){
+  n = Math.floor(n);
+  if (n < 10000) return "¥" + n.toLocaleString("ja-JP") + "円";
+  const U = [[1e12,"兆"],[1e8,"億"],[1e4,"万"]];
+  for (let i = 0; i < U.length; i++){
+    const v = U[i][0], s = U[i][1];
+    if (n >= v){
+      const main = Math.floor(n / v), rem = n % v;
+      let out = "¥" + main.toLocaleString("ja-JP") + s;
+      if (rem > 0){
+        if (i + 1 < U.length){
+          const sub = Math.floor(rem / U[i+1][0]);
+          if (sub > 0) out += sub.toLocaleString("ja-JP") + U[i+1][1];
+        } else {
+          out += rem.toLocaleString("ja-JP");
+        }
+      }
+      return out + "円";
+    }
+  }
+  return "¥" + n + "円";
+}
+function fmtNum(n){
+  return Math.floor(n).toLocaleString("ja-JP");
+}
+const ACHIEVEMENTS = [
+  { key:"e1",  label:"累計売上 ¥1万",        test:s => s.totalEarned >= 1e4 },
+  { key:"e2",  label:"累計売上 ¥100万",      test:s => s.totalEarned >= 1e6 },
+  { key:"e3",  label:"累計売上 ¥1,000万",    test:s => s.totalEarned >= 1e7 },
+  { key:"e4",  label:"累計売上 ¥1億",        test:s => s.totalEarned >= 1e8 },
+  { key:"e5",  label:"累計売上 ¥100億",      test:s => s.totalEarned >= 1e10 },
+  { key:"e6",  label:"累計売上 ¥1兆",        test:s => s.totalEarned >= 1e12 },
+  { key:"s2",  label:"2店舗達成",            test:s => s.stores.length >= 2 },
+  { key:"s3",  label:"3店舗達成",            test:s => s.stores.length >= 3 },
+  { key:"s5",  label:"5店舗達成",            test:s => s.stores.length >= 5 },
+  { key:"s10", label:"10店舗達成",           test:s => s.stores.length >= 10 },
+  { key:"b1",  label:"販売数 1,000個",       test:s => s.totalBurgers >= 1000 },
+  { key:"b2",  label:"販売数 100,000個",     test:s => s.totalBurgers >= 100000 },
+  { key:"b3",  label:"販売数 10,000,000個",  test:s => s.totalBurgers >= 1e7 },
+];
+if (typeof module !== "undefined" && module.exports){
+  module.exports = { BASE_PRICE, FACILITIES, FACILITY_KEYS, MENU_ITEMS, MENU_KEYS,
+    FOOD_COST_RATE, STAFF_WAGE, STORE_RENT,
+    createState, storeName, facilityCost, menuMult, storeRates, chainRates,
+    storeFinance, chainFinance,
+    buyFacilityTimes, buyMenu, newStoreCost, buyStore, tick, offlineGain,
+    fmtYen, fmtNum, ACHIEVEMENTS };
+}
+// === LOGIC END ===
+</script>
+
+<script>
+// === UI (Canvas) ===
+// ふりーむのブラウザゲーム仕様に合わせ、画面はすべて Canvas 2D で描画する。
+// body 内の要素は canvas と script のみ。外部リソースは一切読み込まない。
+const SAVE_KEY = "burgertycoon-save-v1";
+let state = createState(Date.now());
+let buyTimes = 1;
+let storePage = 0;
+let offlineShow = false;
+let offlineAmount = 0;
+let reportShow = false;
+let resetConfirm = false;
+let mouse = { x: -1, y: -1 };
+let hot = []; // クリック可能領域 {x,y,w,h,fn}（描画のたびに再構築）
+
+const cv = document.getElementById("game");
+const ctx = cv.getContext("2d");
+const W = cv.width, H = cv.height;
+
+const C = {
+  bg:"#fff7ec", card:"#ffffff", ink:"#33241a", muted:"#8a7462",
+  accent:"#e2571e", accent2:"#f5a623", line:"#f0ddc8", good:"#2e9e5b",
+  btnLine:"#e8cdb2", disabled:"#cbb59f",
+  floor1:"#ffe9c9", floor2:"#ffd9a8", zone:"#9a6a2f",
+  tileBg:"rgba(255,255,255,0.55)", chipDone:"#fff3d6", ghostOnInk:"#4a2c00",
+};
+
+function save(){
+  state.savedAt = Date.now();
+  try { localStorage.setItem(SAVE_KEY, JSON.stringify(state)); } catch(e) {}
+}
+function load(){
+  try {
+    const raw = localStorage.getItem(SAVE_KEY);
+    if (!raw) return false;
+    const s = JSON.parse(raw);
+    if (!s || !Array.isArray(s.stores) || s.stores.length === 0) return false;
+    state = Object.assign(createState(0), s);
+    if (typeof state.selected !== "number" || state.selected >= state.stores.length) state.selected = 0;
+    return true;
+  } catch(e) { return false; }
+}
+
+// --- 描画ヘルパー ---
+function rr(x, y, w, h, r){
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+function box(x, y, w, h, fill, stroke, r){
+  rr(x, y, w, h, r == null ? 10 : r);
+  if (fill){ ctx.fillStyle = fill; ctx.fill(); }
+  if (stroke){ ctx.strokeStyle = stroke; ctx.lineWidth = 1; ctx.stroke(); }
+}
+function txt(s, x, y, size, color, align, bold){
+  ctx.fillStyle = color;
+  ctx.font = (bold ? "700 " : "") + size + "px sans-serif";
+  ctx.textAlign = align || "left";
+  ctx.textBaseline = "middle";
+  ctx.fillText(s, x, y);
+}
+function addHot(x, y, w, h, fn){ hot.push({ x:x, y:y, w:w, h:h, fn:fn }); }
+function isHover(x, y, w, h){
+  return mouse.x >= x && mouse.x <= x + w && mouse.y >= y && mouse.y <= y + h;
+}
+// lines: [[text, size, bold], ...] を縦中央に並べるボタン
+function btn(x, y, w, h, fill, color, lines, fn){
+  box(x, y, w, h, fill, null, 9);
+  if (fn && isHover(x, y, w, h)){
+    rr(x, y, w, h, 9); ctx.fillStyle = "rgba(255,255,255,0.18)"; ctx.fill();
+  }
+  const total = lines.length * 15;
+  let ly = y + h / 2 - total / 2 + 7.5;
+  for (const ln of lines){
+    txt(ln[0], x + w / 2, ly, ln[1], color, "center", ln[2]);
+    ly += 15;
+  }
+  if (fn) addHot(x, y, w, h, fn);
+}
+function ghostBtn(x, y, w, h, label, on, fn){
+  if (on){ box(x, y, w, h, C.accent2, C.accent2, 9); }
+  else { box(x, y, w, h, C.card, C.btnLine, 9); }
+  txt(label, x + w / 2, y + h / 2, 11, on ? C.ghostOnInk : C.ink, "center", true);
+  if (fn) addHot(x, y, w, h, fn);
+}
+function secTitle(x, y, title, sub){
+  txt(title, x + 12, y + 15, 15, C.ink, "left", true);
+  if (sub){
+    const wdt = ctx.measureText(title).width;
+    txt(sub, x + 12 + wdt + 6, y + 15, 10, C.muted, "left", false);
+  }
+}
+
+// --- ヘッダー＆ステータス ---
+function renderHeader(){
+  txt("🍔 バーガータイクーン", 10, 18, 20, C.ink, "left", true);
+  txt("小さなハンバーガー店から始める、終わらないチェーン経営", 238, 18, 11, C.muted, "left", false);
+  btn(W - 176, 3, 168, 28, C.accent, "#ffffff", [["📊 経営レポート", 12, true]],
+    () => { reportShow = true; render(); });
+  const f = chainFinance(state);
+  const stats = [
+    ["所持金", fmtYen(state.money), C.accent, 17],
+    ["売上", fmtYen(f.revenue) + "/秒", C.ink, 15],
+    ["利益", (f.profit < 0 ? "▲" : "") + fmtYen(Math.abs(f.profit)) + "/秒", f.profit < 0 ? "#c0392b" : C.good, 15],
+    ["店舗数", state.stores.length + " 店舗", C.ink, 15],
+    ["累計販売", fmtNum(state.totalBurgers) + " 個", C.ink, 15],
+    ["累計売上", fmtYen(state.totalEarned), C.ink, 15],
+  ];
+  const sw = (W - 16 - 5 * 6) / 6;
+  stats.forEach((st, i) => {
+    const x = 8 + i * (sw + 6), y = 34;
+    box(x, y, sw, 52, C.card, C.line, 12);
+    txt(st[0], x + 10, y + 13, 10, C.muted, "left", false);
+    txt(st[1], x + 10, y + 35, st[3], st[2], "left", true);
+  });
+}
+
+// --- 箱庭フロア ---
+function drawTile(x, y, content, isPlus){
+  box(x, y, 26, 26, C.tileBg, null, 7);
+  txt(content, x + 13, y + 14, isPlus ? 10 : 16, C.ink, "center", !!isPlus);
+}
+function tileRow(x, y, groups){
+  let cx = x;
+  for (const g of groups){
+    const icon = g[0], count = g[1], cap = g[2];
+    const n = Math.min(count, cap);
+    for (let i = 0; i < n; i++){ drawTile(cx, y, icon, false); cx += 29; }
+    if (count > cap){ drawTile(cx, y, "+" + (count - cap), true); cx += 29; }
+  }
+}
+function meter(x, y, w, label, valText, ratio, color){
+  txt(label + " " + valText, x, y + 4, 10, C.ink, "left", false);
+  rr(x, y + 10, w, 8, 4); ctx.fillStyle = C.line; ctx.fill();
+  rr(x, y + 10, Math.max(8, w * ratio), 8, 4); ctx.fillStyle = color; ctx.fill();
+}
+function renderFloor(){
+  const x = 8, y = 100, w = 548, h = 190;
+  box(x, y, w, h, C.card, C.line, 14);
+  const store = state.stores[state.selected];
+  const f = store.facilities;
+  const r = storeRates(store, state);
+  secTitle(x, y, "🏠 " + storeName(state.selected), "― お店の箱庭。投資すると設備やお客さんが増えていくよ");
+  // フロア本体（グラデーション＋破線枠）
+  const fx = x + 10, fy = y + 28, fw = w - 20, fh = 118;
+  const grad = ctx.createLinearGradient(0, fy, 0, fy + fh);
+  grad.addColorStop(0, C.floor1); grad.addColorStop(1, C.floor2);
+  rr(fx, fy, fw, fh, 12);
+  ctx.fillStyle = grad; ctx.fill();
+  ctx.strokeStyle = "#e8b06a"; ctx.lineWidth = 2; ctx.setLineDash([6, 4]); ctx.stroke(); ctx.setLineDash([]);
+  txt("キッチン", fx + 8, fy + 10, 10, C.zone, "left", true);
+  tileRow(fx + 8, fy + 16, [["🔥", f.grill, 6], ["🍟", f.fryer, 4], ["🧑‍🍳", f.staff, 4]]);
+  txt("客席・ドライブスルー", fx + 8, fy + 52, 10, C.zone, "left", true);
+  tileRow(fx + 8, fy + 58, [["🪑", f.seat, 9], ["✨", f.interior, 3], ["🚗", f.drive, 2]]);
+  txt("お客さん", fx + 8, fy + 100, 10, C.zone, "left", true);
+  const faces = ["🧑","👩","👦","👴","👱‍♀️","🧕","👨‍🦰","👵"];
+  const n = Math.max(1, Math.min(12, Math.round(r.demand)));
+  const now = performance.now();
+  for (let i = 0; i < n; i++){
+    const bob = Math.sin(now / 600 + i * 0.9) * 3;
+    txt(faces[i % faces.length], fx + 62 + i * 25, fy + 100 + bob, 20, C.ink, "left", false);
+  }
+  // メーター
+  const mw = (w - 20 - 12) / 2, my = y + 152;
+  const mx = Math.max(r.production, r.demand, 0.01);
+  meter(x + 10, my, mw, "作れる量", r.production.toFixed(1) + " 個/秒", r.production / mx, C.accent2);
+  meter(x + 22 + mw, my, mw, "売れる量", r.demand.toFixed(1) + " 個/秒", r.demand / mx, C.good);
+  const sf = storeFinance(store, state);
+  if (sf.profit < 0){
+    txt("⚠️ このお店は赤字（" + fmtYen(Math.abs(sf.profit)) + "/秒）。人件費と家賃が売上を上回っているよ。経営レポートで内訳を確認しよう。", x + 10, y + 182, 10, "#c0392b", "left", true);
+  } else {
+    txt("実際に売れるのは「作れる量」と「売れる量」の小さい方。両方をバランスよく伸ばすのがコツ。", x + 10, y + 182, 10, C.muted, "left", false);
+  }
+}
+
+// --- チェーン展開 ---
+function renderChain(){
+  const x = 568, y = 100, w = 384, h = 190;
+  box(x, y, w, h, C.card, C.line, 14);
+  secTitle(x, y, "🌍 チェーン展開", "― 店舗を増やして、チェーンは広がり続ける");
+  const total = state.stores.length;
+  const pages = Math.max(1, Math.ceil(total / 5));
+  const pageSize = pages > 1 ? 4 : 5;
+  const pageCount = Math.max(1, Math.ceil(total / pageSize));
+  if (storePage >= pageCount) storePage = pageCount - 1;
+  if (storePage < 0) storePage = 0;
+  let ry = y + 30;
+  const start = storePage * pageSize;
+  for (let i = start; i < Math.min(total, start + pageSize); i++){
+    const s = state.stores[i];
+    const r = storeRates(s, state);
+    const sel = i === state.selected;
+    rr(x + 10, ry, w - 20, 22, 8);
+    if (sel){ ctx.fillStyle = "#fff3e2"; ctx.fill(); ctx.strokeStyle = C.accent; ctx.lineWidth = 2; ctx.stroke(); }
+    else { ctx.fillStyle = C.card; ctx.fill(); ctx.strokeStyle = C.line; ctx.lineWidth = 1; ctx.stroke(); }
+    txt("🍔 " + storeName(i), x + 18, ry + 11, 12, C.ink, "left", true);
+    txt(fmtYen(r.revenue) + "/秒・" + r.sold.toFixed(1) + "個/秒", x + w - 18, ry + 11, 10, C.muted, "right", false);
+    const idx = i;
+    addHot(x + 10, ry, w - 20, 22, () => { state.selected = idx; save(); render(); });
+    ry += 24;
+  }
+  if (pageCount > 1){
+    ghostBtn(x + 10, ry + 1, 52, 18, "◀ 前", false, () => { storePage = Math.max(0, storePage - 1); render(); });
+    txt((storePage + 1) + " / " + pageCount, x + w / 2, ry + 10, 10, C.muted, "center", false);
+    ghostBtn(x + w - 62, ry + 1, 52, 18, "次 ▶", false, () => { storePage = Math.min(pageCount - 1, storePage + 1); render(); });
+  }
+  const cost = newStoreCost(state);
+  const afford = state.money >= cost;
+  btn(x + 10, y + h - 42, w - 20, 32, afford ? C.accent : C.disabled, "#ffffff",
+    [["新しい店舗（" + storeName(total) + "）を開く " + fmtYen(cost), 12, true]],
+    afford ? () => {
+      if (buyStore(state)){
+        state.selected = state.stores.length - 1;
+        storePage = Math.max(0, Math.ceil(state.stores.length / (Math.ceil(state.stores.length / 5) > 1 ? 4 : 5)) - 1);
+        save(); render();
+      }
+    } : null);
+}
+
+// --- 設備投資 ---
+function renderFacilities(){
+  const x = 8, y = 298, w = 944, h = 176;
+  box(x, y, w, h, C.card, C.line, 14);
+  secTitle(x, y, "🔧 設備投資", "― 表示中のお店に投資する");
+  ghostBtn(x + w - 226, y + 4, 100, 24, "×1 ずつ買う", buyTimes === 1, () => { buyTimes = 1; render(); });
+  ghostBtn(x + w - 120, y + 4, 110, 24, "×10 まとめ買い", buyTimes === 10, () => { buyTimes = 10; render(); });
+  const store = state.stores[state.selected];
+  const cw = (w - 20 - 2 * 8) / 3, ch = 66;
+  FACILITY_KEYS.forEach((k, idx) => {
+    const f = FACILITIES[k];
+    const cx = x + 10 + (idx % 3) * (cw + 8);
+    const cy = y + 30 + Math.floor(idx / 3) * (ch + 8);
+    box(cx, cy, cw, ch, C.card, C.line, 12);
+    const cnt = store.facilities[k];
+    txt(f.icon + " " + f.name, cx + 10, cy + 14, 13, C.ink, "left", true);
+    txt(f.desc, cx + 10, cy + 31, 10, C.muted, "left", false);
+    txt("現在 " + cnt + " 台・人・席", cx + 10, cy + 48, 10, C.muted, "left", false);
+    let cost = 0, sim = cnt;
+    for (let i = 0; i < buyTimes; i++){ cost += facilityCost(k, sim); sim++; }
+    const afford = state.money >= facilityCost(k, cnt);
+    const lines = buyTimes > 1
+      ? [[buyTimes + "個まとめて", 10, false], [fmtYen(cost), 12, true]]
+      : [[fmtYen(cost), 13, true]];
+    btn(cx + cw - 112, cy + 8, 104, 50, afford ? C.accent : C.disabled, "#ffffff", lines,
+      afford ? () => { buyFacilityTimes(state, state.selected, k, buyTimes); save(); render(); } : null);
+  });
+}
+
+// --- メニュー開発 ---
+function renderMenu(){
+  const x = 8, y = 482, w = 944, h = 160;
+  box(x, y, w, h, C.card, C.line, 14);
+  secTitle(x, y, "📖 メニュー開発", "― 全店舗共通。新しいバーガーは客単価を上げる");
+  const cw = (w - 20 - 2 * 8) / 3, ch = 58;
+  MENU_KEYS.forEach((k, idx) => {
+    const m = MENU_ITEMS[k];
+    const cx = x + 10 + (idx % 3) * (cw + 8);
+    const cy = y + 30 + Math.floor(idx / 3) * (ch + 6);
+    box(cx, cy, cw, ch, C.card, C.line, 12);
+    const owned = !!state.menu[k];
+    txt(m.icon + " " + m.name, cx + 10, cy + 13, 12, C.ink, "left", true);
+    txt(m.desc, cx + 10, cy + 28, 10, C.muted, "left", false);
+    txt(owned ? "販売中" : "未開発", cx + 10, cy + 43, 10, C.muted, "left", false);
+    if (owned){
+      btn(cx + cw - 126, cy + 9, 118, 40, C.good, "#ffffff", [["開発済み", 12, true]], null);
+    } else {
+      const afford = state.money >= m.cost;
+      btn(cx + cw - 126, cy + 9, 118, 40, afford ? C.accent : C.disabled, "#ffffff",
+        [["開発する", 10, false], [fmtYen(m.cost), 11, true]],
+        afford ? () => { if (buyMenu(state, k)){ save(); render(); } } : null);
+    }
+  });
+}
+
+// --- 実績 ---
+function renderAch(){
+  const x = 8, y = 650, w = 944, h = 56;
+  box(x, y, w, h, C.card, C.line, 14);
+  txt("🏆 実績", x + 12, y + h / 2, 14, C.ink, "left", true);
+  ctx.font = "10px sans-serif";
+  let cx = x + 74, cy = y + 8;
+  for (const a of ACHIEVEMENTS){
+    const label = (a.test(state) ? "✅ " : "") + a.label;
+    const tw = ctx.measureText(label).width + 16;
+    if (cx + tw > x + w - 10){ cx = x + 74; cy += 20; }
+    rr(cx, cy, tw, 16, 8);
+    if (a.test(state)){ ctx.fillStyle = C.chipDone; ctx.fill(); ctx.strokeStyle = C.accent2; }
+    else { ctx.fillStyle = C.card; ctx.fill(); ctx.strokeStyle = C.line; }
+    ctx.lineWidth = 1; ctx.stroke();
+    txt(label, cx + tw / 2, cy + 8, 10, a.test(state) ? C.ink : C.muted, "center", a.test(state));
+    cx += tw + 6;
+  }
+}
+
+// --- フッター ---
+function renderFooter(){
+  txt("データはこのブラウザに自動保存されます（閉じている間も半分の効率で利益が貯まります）。", 10, 730, 10, C.muted, "left", false);
+  ghostBtn(W - 160, 716, 150, 26, "データをリセットする", false, () => {
+    resetConfirm = true; render();
+  });
+}
+
+// --- 経営レポート＆経営メモ（「経営を学ぶ」要素） ---
+const MGMT_NOTES = [
+  ["固定費と変動費", "家賃や人件費は、売れなくてもかかる「固定費」。材料費は売れた分だけかかる「変動費」。固定費が重いと、売上が落ちたときに赤字になりやすい。"],
+  ["損益分岐点", "利益がちょうどゼロになる売上のこと。これを超えれば黒字、下回れば赤字。固定費 ÷（1 − 原価率）で計算できる。"],
+  ["粗利（売上総利益）", "売上から材料費（原価）を引いた残り。家賃や人件費は、この粗利の中から払っていく。"],
+  ["FLコスト", "材料費（Food）と人件費（Labor）を合わせた、飲食店いちばんのチェック指標。売上の6割を超えると利益が残りにくいと言われる。"],
+  ["客単価", "お客さん1人あたりの売上。メニュー開発は客単価を上げる投資で、来客数を増やすのとは別の伸ばし方。"],
+  ["ボトルネック", "全体の量を決めてしまう一番弱い工程のこと。このゲームでは「作れる量」と「売れる量」の小さい方がボトルネック。"],
+  ["投資回収", "設備投資は「いくら儲かるか」だけでなく、増えた利益で元を取るまでの期間でも考える。回収が早い投資から優先するのが基本。"],
+  ["規模の経済", "店舗が増えると、メニュー開発のような共通の投資を多くの店で使い回せる。チェーン展開が効いてくる理由のひとつ。"],
+];
+function mgmtAdvice(f){
+  const r = chainRates(state);
+  let prod = 0, dem = 0;
+  for (const s of state.stores){ const sr = storeRates(s, state); prod += sr.production; dem += sr.demand; }
+  if (f.profit < 0){
+    if (f.laborCost > f.revenue * 0.4) return "アドバイス：人件費が重くなっている。スタッフは調理を速くするけれど、全員分の給料もかかる。「作れる量」が余っていないか確認しよう。";
+    if (prod < dem) return "アドバイス：作れる量が足りず、お客さんが帰ってしまっている。グリルやフライヤーへの投資で売上を伸ばそう。";
+    return "アドバイス：固定費（人件費＋家賃）に対して売上が足りない。損益分岐点を超えるまで、まず売上を伸ばす投資を優先しよう。";
+  }
+  if (prod > dem * 1.3) return "アドバイス：作れる量が余っている（設備が遊んでいる状態）。席やドライブスルーで「売れる量」を増やすと、無駄なく売上が伸びる。";
+  if (dem > prod * 1.3) return "アドバイス：お客さんの行列ができている状態。グリルやスタッフで「作れる量」を増やすチャンスだよ。";
+  if (f.margin >= 0.3) return "アドバイス：利益率が3割を超える好調な経営。余った利益は新規出店やメニュー開発に回すと、さらに伸びていく。";
+  return "アドバイス：収支は安定している。利益率を上げるなら、客単価を上げるメニュー開発か、固定費の見直しが効く。";
+}
+function renderReport(){
+  ctx.fillStyle = "rgba(0,0,0,0.45)";
+  ctx.fillRect(0, 0, W, H);
+  const mw = 580, mh = 500, mx = (W - mw) / 2, my = (H - mh) / 2;
+  box(mx, my, mw, mh, C.card, null, 16);
+  const f = chainFinance(state);
+  txt("📊 経営レポート", mx + 24, my + 30, 17, C.ink, "left", true);
+  txt("チェーン全体の収支（1秒あたり）", mx + 24, my + 56, 11, C.muted, "left", false);
+  const rows = [
+    ["売上", fmtYen(f.revenue), C.ink],
+    ["原価（材料費・売上の30%）", "−" + fmtYen(f.foodCost), C.muted],
+    ["人件費（スタッフの給料）", "−" + fmtYen(f.laborCost), C.muted],
+    ["家賃（" + state.stores.length + "店舗分）", "−" + fmtYen(f.rent), C.muted],
+    ["営業利益", (f.profit < 0 ? "▲" : "") + fmtYen(Math.abs(f.profit)), f.profit < 0 ? "#c0392b" : C.good],
+    ["利益率", (f.margin * 100).toFixed(1) + "%", f.profit < 0 ? "#c0392b" : C.ink],
+  ];
+  let ry = my + 84;
+  for (const row of rows){
+    txt(row[0], mx + 24, ry, 12, C.ink, "left", false);
+    txt(row[1], mx + mw - 24, ry, 12, row[2], "right", true);
+    ry += 24;
+  }
+  ctx.strokeStyle = C.line; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(mx + 24, ry - 6); ctx.lineTo(mx + mw - 24, ry - 6); ctx.stroke();
+  txt("損益分岐点（利益ゼロになる売上）", mx + 24, ry + 14, 12, C.ink, "left", true);
+  txt(fmtYen(f.breakEven) + "/秒", mx + mw - 24, ry + 14, 12, C.ink, "right", true);
+  txt(f.profit >= 0
+      ? "現在の売上は損益分岐点を超えている（黒字）。固定費 " + fmtYen(f.fixedCost) + "/秒 をまかなえているよ。"
+      : "あと売上 " + fmtYen(f.breakEven - f.revenue) + "/秒 で黒字に届く。固定費 " + fmtYen(f.fixedCost) + "/秒 が重い状態。",
+    mx + 24, ry + 38, 11, C.muted, "left", false);
+  // アドバイスは最大2行で折り返す
+  const adv = mgmtAdvice(f);
+  txt(adv.slice(0, 52), mx + 24, ry + 66, 11, C.accent, "left", false);
+  if (adv.length > 52) txt(adv.slice(52), mx + 24, ry + 84, 11, C.accent, "left", false);
+  const note = MGMT_NOTES[Math.floor(Date.now() / 86400000) % MGMT_NOTES.length];
+  const ny = my + mh - 128;
+  box(mx + 16, ny, mw - 32, 76, "#fff8ef", C.line, 10);
+  txt("📚 今日の経営メモ：「" + note[0] + "」", mx + 28, ny + 16, 12, C.ink, "left", true);
+  const body = note[1];
+  txt(body.slice(0, 46), mx + 28, ny + 38, 11, C.ink, "left", false);
+  if (body.length > 46) txt(body.slice(46, 92), mx + 28, ny + 54, 11, C.ink, "left", false);
+  if (body.length > 92) txt(body.slice(92), mx + 28, ny + 70, 11, C.ink, "left", false);
+  btn(mx + (mw - 200) / 2, my + mh - 42, 200, 34, C.accent, "#ffffff", [["閉じる", 13, true]],
+    () => { reportShow = false; render(); });
+}
+
+// --- オフライン収益モーダル ---
+function renderModal(){
+  ctx.fillStyle = "rgba(0,0,0,0.45)";
+  ctx.fillRect(0, 0, W, H);
+  const mw = 420, mh = 230, mx = (W - mw) / 2, my = (H - mh) / 2;
+  box(mx, my, mw, mh, C.card, null, 16);
+  txt("🌙 おかえりなさい！", mx + mw / 2, my + 34, 16, C.ink, "center", true);
+  txt("閉じている間もお店は営業していました。", mx + mw / 2, my + 64, 13, C.ink, "center", false);
+  txt(fmtYen(offlineAmount), mx + mw / 2, my + 102, 26, C.accent, "center", true);
+  txt("（留守中は効率50%、最大8時間分まで）", mx + mw / 2, my + 132, 11, C.muted, "center", false);
+  btn(mx + (mw - 200) / 2, my + 156, 200, 40, C.accent, "#ffffff", [["受け取る", 14, true]],
+    () => { offlineShow = false; save(); render(); });
+}
+
+// --- リセット確認モーダル（ブラウザ標準ダイアログは使わず canvas 内で確認する） ---
+function renderResetConfirm(){
+  ctx.fillStyle = "rgba(0,0,0,0.45)";
+  ctx.fillRect(0, 0, W, H);
+  const mw = 420, mh = 200, mx = (W - mw) / 2, my = (H - mh) / 2;
+  box(mx, my, mw, mh, C.card, null, 16);
+  txt("⚠️ データをリセットしますか？", mx + mw / 2, my + 40, 16, C.ink, "center", true);
+  txt("店舗も売上も全部消えます。", mx + mw / 2, my + 72, 13, C.ink, "center", false);
+  txt("この操作は取り消せません。", mx + mw / 2, my + 96, 12, C.muted, "center", false);
+  btn(mx + 40, my + 130, 150, 40, "#c0392b", "#ffffff", [["リセットする", 14, true]],
+    () => {
+      try { localStorage.removeItem(SAVE_KEY); } catch(e) {}
+      state = createState(Date.now()); buyTimes = 1; storePage = 0;
+      resetConfirm = false;
+      save(); render();
+    });
+  ghostBtn(mx + mw - 190, my + 130, 150, 40, "キャンセル", false,
+    () => { resetConfirm = false; render(); });
+}
+
+function render(){
+  ctx.fillStyle = C.bg;
+  ctx.fillRect(0, 0, W, H);
+  hot = [];
+  renderHeader();
+  renderFloor();
+  renderChain();
+  renderFacilities();
+  renderMenu();
+  renderAch();
+  renderFooter();
+  if (offlineShow){ hot = []; renderModal(); }
+  if (resetConfirm){ hot = []; renderResetConfirm(); }
+  if (reportShow){ hot = []; renderReport(); }
+}
+
+// --- 入力 ---
+function toGame(e){
+  const r = cv.getBoundingClientRect();
+  return { x: (e.clientX - r.left) * W / r.width, y: (e.clientY - r.top) * H / r.height };
+}
+cv.addEventListener("click", (e) => {
+  const p = toGame(e);
+  for (const h of hot){
+    if (p.x >= h.x && p.x <= h.x + h.w && p.y >= h.y && p.y <= h.y + h.h){ h.fn(); return; }
+  }
+});
+cv.addEventListener("mousemove", (e) => {
+  mouse = toGame(e);
+  let over = false;
+  for (const h of hot){
+    if (mouse.x >= h.x && mouse.x <= h.x + h.w && mouse.y >= h.y && mouse.y <= h.y + h.h){ over = true; break; }
+  }
+  cv.style.cursor = over ? "pointer" : "default";
+});
+
+// 初期化：セーブ読み込み→オフライン収益
+const hadSave = load();
+if (hadSave){
+  const off = offlineGain(state, Date.now());
+  if (off.sec >= 60 && off.gain >= 100){
+    state.money += off.gain; state.totalEarned += off.gain; state.totalBurgers += off.burgers;
+    offlineAmount = off.gain;
+    offlineShow = true;
+  }
+}
+render();
+
+let last = performance.now();
+setInterval(() => {
+  const now = performance.now();
+  const dt = Math.min((now - last) / 1000, 5);
+  last = now;
+  if (dt > 0){ tick(state, dt); render(); }
+}, 100);
+setInterval(save, 5000);
+window.addEventListener("beforeunload", save);
+</script>
+</body>
+</html>
