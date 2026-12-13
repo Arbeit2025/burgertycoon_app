@@ -5,7 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>バーガータイクーン｜ハンバーガーチェーン経営ゲーム</title>
 <style>
-  html,body{ margin:0; padding:0; background:#fff7ec; }
+  html{ scroll-behavior:smooth; }
+  html,body{ margin:0; padding:0; background:#ffe7bf; }
   canvas{ display:block; margin:0 auto; max-width:100%; height:auto; touch-action:manipulation; -webkit-tap-highlight-color:transparent; }
 </style>
 </head>
@@ -226,12 +227,17 @@ let H = PORTRAIT ? 1600 : 760;
 const DPR = Math.min((typeof window !== "undefined" && window.devicePixelRatio) || 1, 2);
 
 const C = {
-  bg:"#fff7ec", card:"#ffffff", ink:"#33241a", muted:"#8a7462",
-  accent:"#e2571e", accent2:"#f5a623", line:"#f0ddc8", good:"#2e9e5b",
-  btnLine:"#e8cdb2", disabled:"#cbb59f",
-  floor1:"#ffe9c9", floor2:"#ffd9a8", zone:"#9a6a2f",
-  tileBg:"rgba(255,255,255,0.55)", chipDone:"#fff3d6", ghostOnInk:"#4a2c00",
+  bg:"#fff8ec", card:"#ffffff", ink:"#3a2415", muted:"#96755a",
+  accent:"#e2571e", accent2:"#f5a623", line:"#f3ddba", good:"#2e9e5b",
+  btnLine:"#e8cdb2", disabled:"#d9c2a6",
+  floor1:"#ffe9c2", floor2:"#ffcf8f", zone:"#7a4a16",
+  tileBg:"rgba(255,255,255,0.78)", chipDone:"#ffd98f", ghostOnInk:"#4a2c00",
+  navy1:"#2b3d6b", navy2:"#1e2a4a",
 };
+const FAC_TINT = { grill:"#ffe1d1", fryer:"#fff0c2", seat:"#dff3e2", staff:"#d9ecff", interior:"#f3dcff", drive:"#ffe3ee" };
+// 下部ナビのスクロール先（render() が毎回更新する）
+const secY = { floor:0, fac:0, menu:0, ach:0 };
+function anyModalOpen(){ return offlineShow || reportShow || helpShow || resetConfirm; }
 
 function save(){
   state.savedAt = Date.now();
@@ -260,6 +266,10 @@ function rr(x, y, w, h, r){
   ctx.closePath();
 }
 function box(x, y, w, h, fill, stroke, r){
+  if (fill && w >= 120 && h >= 44){
+    rr(x, y + 4, w, h, r == null ? 10 : r);
+    ctx.fillStyle = "rgba(206,150,80,0.28)"; ctx.fill();
+  }
   rr(x, y, w, h, r == null ? 10 : r);
   if (fill){ ctx.fillStyle = fill; ctx.fill(); }
   if (stroke){ ctx.strokeStyle = stroke; ctx.lineWidth = 1; ctx.stroke(); }
@@ -289,9 +299,18 @@ function isHover(x, y, w, h){
 }
 // lines: [[text, size, bold], ...] を縦中央に並べるボタン
 function btn(x, y, w, h, fill, color, lines, fn){
-  box(x, y, w, h, fill, null, 9);
+  const br = Math.min(16, h / 2);
+  rr(x, y + 3, w, h, br); ctx.fillStyle = "rgba(120,60,10,0.22)"; ctx.fill();
+  if (fill === C.accent || fill === C.good){
+    const g = ctx.createLinearGradient(0, y, 0, y + h);
+    if (fill === C.accent){ g.addColorStop(0, "#ff8a3c"); g.addColorStop(1, "#e64f12"); }
+    else { g.addColorStop(0, "#5ccb6a"); g.addColorStop(1, "#2f9e4f"); }
+    rr(x, y, w, h, br); ctx.fillStyle = g; ctx.fill();
+  } else {
+    rr(x, y, w, h, br); ctx.fillStyle = fill; ctx.fill();
+  }
   if (fn && isHover(x, y, w, h)){
-    rr(x, y, w, h, 9); ctx.fillStyle = "rgba(255,255,255,0.18)"; ctx.fill();
+    rr(x, y, w, h, br); ctx.fillStyle = "rgba(255,255,255,0.18)"; ctx.fill();
   }
   const total = lines.length * 15;
   let ly = y + h / 2 - total / 2 + 7.5;
@@ -302,65 +321,89 @@ function btn(x, y, w, h, fill, color, lines, fn){
   if (fn) addHot(x, y, w, h, fn);
 }
 function ghostBtn(x, y, w, h, label, on, fn){
-  if (on){ box(x, y, w, h, C.accent2, C.accent2, 9); }
-  else { box(x, y, w, h, C.card, C.btnLine, 9); }
+  if (on){
+    const g = ctx.createLinearGradient(0, y, 0, y + h);
+    g.addColorStop(0, "#ffc94f"); g.addColorStop(1, "#f5a623");
+    rr(x, y, w, h, 12); ctx.fillStyle = g; ctx.fill();
+  }
+  else { box(x, y, w, h, C.card, C.btnLine, 12); }
   txt(label, x + w / 2, y + h / 2, 11, on ? C.ghostOnInk : C.ink, "center", true);
   if (fn) addHot(x, y, w, h, fn);
 }
 function secTitle(x, y, title, sub){
-  txt(title, x + 12, y + 15, 15, C.ink, "left", true);
+  rr(x + 10, y + 6, 6, 20, 3); ctx.fillStyle = C.accent; ctx.fill();
+  txt(title, x + 24, y + 16, 16, C.ink, "left", true);
   if (sub && !PORTRAIT){
+    ctx.font = "700 16px sans-serif";
     const wdt = ctx.measureText(title).width;
-    txt(sub, x + 12 + wdt + 6, y + 15, 10, C.muted, "left", false);
+    txt(sub, x + 24 + wdt + 8, y + 16, 10, C.muted, "left", false);
   }
 }
 
-// --- ヘッダー＆ステータス ---
+// --- ヘッダー＆ステータス（完全カスタム：太いリソースバー帯） ---
+function pill(x, y, w, h, g1, g2, label, value, vcolor){
+  const g = ctx.createLinearGradient(0, y, 0, y + h);
+  g.addColorStop(0, g1); g.addColorStop(1, g2);
+  rr(x, y + 3, w, h, 16); ctx.fillStyle = "rgba(0,0,0,0.28)"; ctx.fill();
+  rr(x, y, w, h, 16); ctx.fillStyle = g; ctx.fill();
+  txt(label, x + w / 2, y + 16, 10, vcolor, "center", true);
+  txt(value, x + w / 2, y + 40, 16, vcolor, "center", true);
+}
+function statCard(x, y, w, h, label, value, vcolor, vsize){
+  box(x, y, w, h, C.card, C.line, 14);
+  txt(label, x + 10, y + 14, 10, C.muted, "left", true);
+  txt(value, x + 10, y + 36, vsize, vcolor, "left", true);
+}
 function renderHeader(){
-  txt("🍔 バーガータイクーン", 10, 18, 20, C.ink, "left", true);
   const f = chainFinance(state);
-  const stats = [
-    ["所持金", fmtYen(state.money), C.accent, 17],
-    ["売上", fmtYen(f.revenue) + "/秒", C.ink, 15],
-    ["利益", (f.profit < 0 ? "▲" : "") + fmtYen(Math.abs(f.profit)) + "/秒", f.profit < 0 ? "#c0392b" : C.good, 15],
-    ["店舗数", state.stores.length + " 店舗", C.ink, 15],
-    ["累計販売", fmtNum(state.totalBurgers) + " 個", C.ink, 15],
-    ["累計売上", fmtYen(state.totalEarned), C.ink, 15],
-  ];
-  let statsY;
+  const profitTxt = (f.profit < 0 ? "▲" : "") + fmtYen(Math.abs(f.profit)) + "/秒";
+  // 上部リソースバー帯（ネイビー）
+  const bg = ctx.createLinearGradient(0, 0, 0, 84);
+  bg.addColorStop(0, C.navy1); bg.addColorStop(1, C.navy2);
+  ctx.fillStyle = bg; ctx.fillRect(0, 0, W, 84);
   if (PORTRAIT){
-    const bw = (W - 16 - 8) / 2;
-    btn(8, 50, bw, 30, C.card, C.ink, [["❓ 遊び方", 12, true]],
+    const pw = (W - 32 - 16) / 3;
+    pill(16, 12, pw, 60, "#ffd34f", "#ffb52e", "🪙 所持金", fmtYen(state.money), "#4a2c00");
+    pill(24 + pw, 12, pw, 60, "#3ec6b8", "#25a79b", "💹 利益/秒", profitTxt, "#ffffff");
+    pill(32 + pw * 2, 12, pw, 60, "#a678f0", "#7d4fd0", "🏪 店舗数", state.stores.length + " 店舗", "#ffffff");
+    txt("🍔 バーガータイクーン", 10, 106, 21, C.ink, "left", true);
+    btn(W - 218, 92, 102, 28, C.card, C.ink, [["❓ 遊び方", 11, true]],
       () => { helpShow = true; render(); });
-    btn(16 + bw, 50, bw, 30, C.accent, "#ffffff", [["📊 経営レポート", 12, true]],
+    btn(W - 108, 92, 102, 28, C.accent, "#ffffff", [["📊 レポート", 11, true]],
       () => { reportShow = true; render(); });
-    statsY = 88;
-    const sw = (W - 16 - 6) / 2;
-    stats.forEach((st, i) => {
-      const x = 8 + (i % 2) * (sw + 6), y = statsY + Math.floor(i / 2) * 58;
-      box(x, y, sw, 52, C.card, C.line, 12);
-      txt(st[0], x + 10, y + 13, 10, C.muted, "left", false);
-      txt(st[1], x + 10, y + 35, st[3], st[2], "left", true);
-    });
-    return statsY + 3 * 58; // = 262
+    const cw = (W - 16 - 12) / 3;
+    statCard(8, 132, cw, 54, "売上", fmtYen(f.revenue) + "/秒", C.ink, 14);
+    statCard(14 + cw, 132, cw, 54, "累計販売", fmtNum(state.totalBurgers) + " 個", C.ink, 14);
+    statCard(20 + cw * 2, 132, cw, 54, "累計売上", fmtYen(state.totalEarned), C.ink, 14);
+    return 196;
   }
-  btn(W - 352, 3, 168, 28, C.card, C.ink, [["❓ 遊び方", 12, true]],
+  txt("🍔 バーガータイクーン", 14, 30, 22, "#ffffff", "left", true);
+  txt("ハンバーガーチェーン経営ゲーム", 14, 58, 11, "#c9d4f5", "left", false);
+  const pw = 196;
+  pill(330, 12, pw, 60, "#ffd34f", "#ffb52e", "🪙 所持金", fmtYen(state.money), "#4a2c00");
+  pill(534, 12, pw, 60, "#3ec6b8", "#25a79b", "💹 利益/秒", profitTxt, "#ffffff");
+  pill(738, 12, pw, 60, "#a678f0", "#7d4fd0", "🏪 店舗数", state.stores.length + " 店舗", "#ffffff");
+  btn(W - 352, 92, 168, 28, C.card, C.ink, [["❓ 遊び方", 12, true]],
     () => { helpShow = true; render(); });
-  btn(W - 176, 3, 168, 28, C.accent, "#ffffff", [["📊 経営レポート", 12, true]],
+  btn(W - 176, 92, 168, 28, C.accent, "#ffffff", [["📊 経営レポート", 12, true]],
     () => { reportShow = true; render(); });
+  txt("まずは設備投資で「作れる量」と「売れる量」をバランスよく伸ばそう", 14, 106, 11, C.muted, "left", false);
+  const stats2 = [
+    ["所持金", fmtYen(state.money), C.accent],
+    ["利益", profitTxt, f.profit < 0 ? "#c0392b" : C.good],
+    ["店舗数", state.stores.length + " 店舗", C.ink],
+    ["売上", fmtYen(f.revenue) + "/秒", C.ink],
+    ["累計販売", fmtNum(state.totalBurgers) + " 個", C.ink],
+    ["累計売上", fmtYen(state.totalEarned), C.ink],
+  ];
   const sw = (W - 16 - 5 * 6) / 6;
-  stats.forEach((st, i) => {
-    const x = 8 + i * (sw + 6), y = 34;
-    box(x, y, sw, 52, C.card, C.line, 12);
-    txt(st[0], x + 10, y + 13, 10, C.muted, "left", false);
-    txt(st[1], x + 10, y + 35, st[3], st[2], "left", true);
-  });
-  return 92;
+  stats2.forEach((st, i) => { statCard(8 + i * (sw + 6), 130, sw, 54, st[0], st[1], st[2], 14); });
+  return 192;
 }
 
 // --- 箱庭フロア ---
 function drawTile(x, y, content, isPlus){
-  box(x, y, 26, 26, C.tileBg, null, 7);
+  box(x, y, 26, 26, C.tileBg, "rgba(160,100,40,0.35)", 8);
   txt(content, x + 13, y + 14, isPlus ? 10 : 16, C.ink, "center", !!isPlus);
 }
 function tileRow(x, y, groups){
@@ -373,9 +416,9 @@ function tileRow(x, y, groups){
   }
 }
 function meter(x, y, w, label, valText, ratio, color){
-  txt(label + " " + valText, x, y + 4, 10, C.ink, "left", false);
-  rr(x, y + 10, w, 8, 4); ctx.fillStyle = C.line; ctx.fill();
-  rr(x, y + 10, Math.max(8, w * ratio), 8, 4); ctx.fillStyle = color; ctx.fill();
+  txt(label + " " + valText, x, y + 3, 10, C.ink, "left", true);
+  rr(x, y + 9, w, 10, 5); ctx.fillStyle = "#f3ddba"; ctx.fill();
+  rr(x, y + 9, Math.max(10, w * Math.min(1, ratio)), 10, 5); ctx.fillStyle = color; ctx.fill();
 }
 function renderFloor(x, y, w){
   const h = 190;
@@ -389,18 +432,31 @@ function renderFloor(x, y, w){
   grad.addColorStop(0, C.floor1); grad.addColorStop(1, C.floor2);
   rr(fx, fy, fw, fh, 12);
   ctx.fillStyle = grad; ctx.fill();
-  ctx.strokeStyle = "#e8b06a"; ctx.lineWidth = 2; ctx.setLineDash([6, 4]); ctx.stroke(); ctx.setLineDash([]);
-  txt("キッチン", fx + 8, fy + 10, 10, C.zone, "left", true);
-  tileRow(fx + 8, fy + 16, [["🔥", f.grill, 6], ["🍟", f.fryer, 4], ["🧑‍🍳", f.staff, 4]]);
-  txt("客席・ドライブスルー", fx + 8, fy + 52, 10, C.zone, "left", true);
-  tileRow(fx + 8, fy + 58, [["🪑", f.seat, 9], ["✨", f.interior, 3], ["🚗", f.drive, 2]]);
-  txt("お客さん", fx + 8, fy + 100, 10, C.zone, "left", true);
+  ctx.save();
+  rr(fx, fy, fw, fh, 12); ctx.clip();
+  // オーニング（赤×クリームのストライプ）
+  for (let sx = 0; sx < fw; sx += 24){
+    ctx.fillStyle = (Math.floor(sx / 24) % 2 === 0) ? "#e2571e" : "#fff1d6";
+    ctx.fillRect(fx + sx, fy, 24, 12);
+  }
+  // 木目カウンター
+  const cg = ctx.createLinearGradient(0, fy + 84, 0, fy + fh);
+  cg.addColorStop(0, "#c08b4a"); cg.addColorStop(1, "#96682e");
+  ctx.fillStyle = cg; ctx.fillRect(fx, fy + 84, fw, fh - 84);
+  ctx.fillStyle = "#e3b06a"; ctx.fillRect(fx, fy + 84, fw, 4);
+  ctx.restore();
+  ctx.strokeStyle = "#dfa557"; ctx.lineWidth = 2; ctx.stroke();
+  txt("キッチン", fx + 8, fy + 20, 10, C.zone, "left", true);
+  tileRow(fx + 8, fy + 26, [["🔥", f.grill, 6], ["🍟", f.fryer, 4], ["🧑‍🍳", f.staff, 4]]);
+  txt("客席・ドライブスルー", fx + 8, fy + 60, 10, C.zone, "left", true);
+  tileRow(fx + 8, fy + 66, [["🪑", f.seat, 9], ["✨", f.interior, 3], ["🚗", f.drive, 2]]);
+  txt("お客さん", fx + 8, fy + 102, 10, "#ffffff", "left", true);
   const faces = ["🧑","👩","👦","👴","👱‍♀️","🧕","👨‍🦰","👵"];
   const n = Math.max(1, Math.min(12, Math.round(r.demand)));
   const now = performance.now();
   for (let i = 0; i < n; i++){
     const bob = Math.sin(now / 600 + i * 0.9) * 3;
-    txt(faces[i % faces.length], fx + 62 + i * 25, fy + 100 + bob, 20, C.ink, "left", false);
+    txt(faces[i % faces.length], fx + 62 + i * 25, fy + 102 + bob, 19, C.ink, "left", false);
   }
   const mw = (w - 20 - 12) / 2, my = y + 152;
   const mx = Math.max(r.production, r.demand, 0.01);
@@ -433,9 +489,13 @@ function renderChain(x, y, w){
     const s = state.stores[i];
     const r = storeRates(s, state);
     const sel = i === state.selected;
-    rr(x + 10, ry, w - 20, 22, 8);
-    if (sel){ ctx.fillStyle = "#fff3e2"; ctx.fill(); ctx.strokeStyle = C.accent; ctx.lineWidth = 2; ctx.stroke(); }
-    else { ctx.fillStyle = C.card; ctx.fill(); ctx.strokeStyle = C.line; ctx.lineWidth = 1; ctx.stroke(); }
+    rr(x + 10, ry, w - 20, 22, 10);
+    if (sel){
+      const g = ctx.createLinearGradient(0, ry, 0, ry + 22);
+      g.addColorStop(0, "#ffe9bd"); g.addColorStop(1, "#ffd98f");
+      ctx.fillStyle = g; ctx.fill(); ctx.strokeStyle = C.accent; ctx.lineWidth = 2; ctx.stroke();
+    }
+    else { ctx.fillStyle = "#fffaf0"; ctx.fill(); ctx.strokeStyle = C.line; ctx.lineWidth = 1; ctx.stroke(); }
     txt("🍔 " + storeName(i), x + 18, ry + 11, 12, C.ink, "left", true);
     txt(fmtYen(r.revenue) + "/秒・" + r.sold.toFixed(1) + "個/秒", x + w - 18, ry + 11, 10, C.muted, "right", false);
     const idx = i;
@@ -477,18 +537,27 @@ function renderFacilities(x, y, w){
     const f = FACILITIES[k];
     const cx = x + 10 + (idx % cols) * (cw + 8);
     const cy = y + 30 + Math.floor(idx / cols) * (ch + 8);
-    box(cx, cy, cw, ch, C.card, C.line, 12);
+    box(cx, cy, cw, ch, C.card, C.line, 14);
     const cnt = store.facilities[k];
-    txt(f.icon + " " + f.name, cx + 10, cy + 14, 13, C.ink, "left", true);
-    txt(f.desc, cx + 10, cy + 31, 10, C.muted, "left", false);
-    txt("現在 " + cnt + " 台・人・席", cx + 10, cy + 48, 10, C.muted, "left", false);
+    ctx.beginPath(); ctx.arc(cx + 30, cy + 33, 21, 0, Math.PI * 2);
+    ctx.fillStyle = FAC_TINT[k] || "#fff0c2"; ctx.fill();
+    txt(f.icon, cx + 30, cy + 34, 20, C.ink, "center", false);
+    txt(f.name, cx + 60, cy + 15, 14, C.ink, "left", true);
+    txt((!PORTRAIT && k === "staff") ? "調理 +0.9/秒" : f.desc, cx + 60, cy + 32, 10, C.muted, "left", false);
     let cost = 0, sim = cnt;
     for (let i = 0; i < buyTimes; i++){ cost += facilityCost(k, sim); sim++; }
     const afford = state.money >= facilityCost(k, cnt);
+    const nextCost = facilityCost(k, cnt);
+    const ratio = Math.min(1, state.money / Math.max(1, nextCost));
+    txt("現在 " + cnt, cx + 60, cy + 50, 10, C.muted, "left", true);
+    const bw2 = Math.max(30, cw - 60 - 124 - 66);
+    rr(cx + 104, cy + 45, bw2, 9, 5); ctx.fillStyle = "#f3ddba"; ctx.fill();
+    rr(cx + 104, cy + 45, Math.max(9, bw2 * ratio), 9, 5); ctx.fillStyle = C.accent2; ctx.fill();
+    txt(Math.floor(ratio * 100) + "%", cx + 108 + bw2, cy + 50, 9, C.muted, "left", false);
     const lines = buyTimes > 1
       ? [[buyTimes + "個まとめて", 10, false], [fmtYen(cost), 12, true]]
       : [[fmtYen(cost), 13, true]];
-    btn(cx + cw - 112, cy + 8, 104, 50, afford ? C.accent : C.disabled, "#ffffff", lines,
+    btn(cx + cw - 112, cy + 8, 104, 50, afford ? C.good : C.disabled, "#ffffff", lines,
       afford ? () => { buyFacilityTimes(state, state.selected, k, buyTimes); save(); render(); } : null);
   });
   return h;
@@ -507,16 +576,20 @@ function renderMenu(x, y, w){
     const m = MENU_ITEMS[k];
     const cx = x + 10 + (idx % cols) * (cw + 8);
     const cy = y + 30 + Math.floor(idx / cols) * (ch + 6);
-    box(cx, cy, cw, ch, C.card, C.line, 12);
+    box(cx, cy, cw, ch, C.card, C.line, 14);
     const owned = !!state.menu[k];
-    txt(m.icon + " " + m.name, cx + 10, cy + 13, 12, C.ink, "left", true);
-    txt(m.desc, cx + 10, cy + 28, 10, C.muted, "left", false);
-    txt(owned ? "販売中" : "未開発", cx + 10, cy + 43, 10, C.muted, "left", false);
+    ctx.beginPath(); ctx.arc(cx + 27, cy + 29, 19, 0, Math.PI * 2);
+    ctx.fillStyle = "#fff0c2"; ctx.fill();
+    txt(m.icon, cx + 27, cy + 30, 18, C.ink, "center", false);
+    txt(m.name, cx + 54, cy + 14, PORTRAIT ? 12 : 11, C.ink, "left", true);
+    txt(m.desc, cx + 54, cy + 29, 10, C.muted, "left", false);
+    txt(owned ? "販売中" : "未開発", cx + 54, cy + 44, 10, owned ? C.good : C.muted, "left", true);
+    const mbw = PORTRAIT ? 118 : 102;
     if (owned){
-      btn(cx + cw - 126, cy + 9, 118, 40, C.good, "#ffffff", [["開発済み", 12, true]], null);
+      btn(cx + cw - mbw - 8, cy + 9, mbw, 40, C.accent2, "#4a2c00", [["✓ 開発済み", 12, true]], null);
     } else {
       const afford = state.money >= m.cost;
-      btn(cx + cw - 126, cy + 9, 118, 40, afford ? C.accent : C.disabled, "#ffffff",
+      btn(cx + cw - mbw - 8, cy + 9, mbw, 40, afford ? C.good : C.disabled, "#ffffff",
         [["開発する", 10, false], [fmtYen(m.cost), 11, true]],
         afford ? () => { if (buyMenu(state, k)){ save(); render(); } } : null);
     }
@@ -549,7 +622,7 @@ function renderAch(x, y, w){
     if (cx + tw > x + w - 10){ cx = x + 74; cy += 20; }
     rr(cx, cy, tw, 16, 8);
     if (a.test(state)){ ctx.fillStyle = C.chipDone; ctx.fill(); ctx.strokeStyle = C.accent2; }
-    else { ctx.fillStyle = C.card; ctx.fill(); ctx.strokeStyle = C.line; }
+    else { ctx.fillStyle = "#fbf3e3"; ctx.fill(); ctx.strokeStyle = C.line; }
     ctx.lineWidth = 1; ctx.stroke();
     txt(label, cx + tw / 2, cy + 8, 10, a.test(state) ? C.ink : C.muted, "center", a.test(state));
     cx += tw + 6;
@@ -725,7 +798,7 @@ function layoutHeight(){
   return y;
 }
 function renderHeaderHeight(){
-  return PORTRAIT ? 262 : 92;
+  return PORTRAIT ? 196 : 192;
 }
 function render(){
   const needH = layoutHeight();
@@ -734,10 +807,13 @@ function render(){
     cv.width = W * DPR; cv.height = H * DPR;
   }
   ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
-  ctx.fillStyle = C.bg;
+  const pgrad = ctx.createLinearGradient(0, 0, 0, H);
+  pgrad.addColorStop(0, "#fff8ec"); pgrad.addColorStop(1, "#ffe7bf");
+  ctx.fillStyle = pgrad;
   ctx.fillRect(0, 0, W, H);
   hot = [];
   let y = renderHeader();
+  secY.floor = y;
   if (PORTRAIT){
     y += renderFloor(8, y, W - 16) + 8;
     y += renderChain(8, y, W - 16) + 8;
@@ -746,8 +822,11 @@ function render(){
     renderChain(568, y, 384);
     y += 190 + 8;
   }
+  secY.fac = y;
   y += renderFacilities(8, y, W - 16) + 8;
+  secY.menu = y;
   y += renderMenu(8, y, W - 16) + 8;
+  secY.ach = y;
   y += renderAch(8, y, W - 16) + 8;
   renderFooter(y);
   if (offlineShow){ hot = []; renderModal(); }
@@ -790,6 +869,53 @@ if (hadSave){
 }
 cv.width = W * DPR; cv.height = H * DPR;
 render();
+
+// --- ゲーム用カスタム下部ナビ（DOM固定バー：Apple標準のタブ風にしない） ---
+(function setupBottomNav(){
+  if (typeof document === "undefined" || !document.body) return;
+  if (!PORTRAIT) return; // スマホ縦持ち専用レイアウトで出す
+  const items = [
+    ["floor", "🏠", "お店"],
+    ["fac", "🔧", "強化"],
+    ["menu", "📖", "メニュー"],
+    ["ach", "🏆", "実績"],
+  ];
+  const nav = document.createElement("div");
+  nav.setAttribute("style",
+    "position:fixed;left:8px;right:8px;bottom:calc(8px + env(safe-area-inset-bottom));" +
+    "height:62px;border-radius:20px;z-index:20;display:flex;align-items:stretch;" +
+    "background:linear-gradient(180deg,#2b3d6b,#1e2a4a);" +
+    "box-shadow:0 6px 18px rgba(60,35,5,0.35);font-family:sans-serif;" +
+    "-webkit-tap-highlight-color:transparent;user-select:none;-webkit-user-select:none;");
+  let activeBtn = null;
+  items.forEach(([key, icon, label], i) => {
+    const b = document.createElement("button");
+    b.setAttribute("style",
+      "flex:1;border:0;background:transparent;color:#c9d4f5;border-radius:16px;" +
+      "display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;cursor:pointer;");
+    b.innerHTML = "<span style='font-size:21px;line-height:1'>" + icon + "</span>" +
+                  "<span style='font-size:10px;font-weight:700'>" + label + "</span>";
+    const setActive = () => {
+      if (activeBtn) activeBtn.style.background = "transparent";
+      b.style.background = "rgba(255,181,46,0.92)";
+      b.style.color = "#33241a";
+      if (activeBtn && activeBtn !== b) activeBtn.style.color = "#c9d4f5";
+      activeBtn = b;
+    };
+    if (i === 0) setActive();
+    b.addEventListener("click", () => {
+      setActive();
+      if (anyModalOpen()) return;
+      const rect = cv.getBoundingClientRect();
+      const scale = rect.width / W;
+      const docY = window.scrollY + rect.top + (secY[key] || 0) * scale;
+      window.scrollTo({ top: Math.max(0, docY - 6), behavior: "smooth" });
+    });
+    nav.appendChild(b);
+  });
+  document.body.style.paddingBottom = "86px";
+  document.body.appendChild(nav);
+})();
 
 let last = performance.now();
 setInterval(() => {
